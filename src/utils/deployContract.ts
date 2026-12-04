@@ -4,6 +4,8 @@ import {
   Hex,
   PublicActions,
   TransactionReceipt,
+  TransactionReceiptNotFoundError,
+  WaitForTransactionReceiptTimeoutError,
   WalletClient,
   encodeDeployData,
   encodeFunctionData,
@@ -21,19 +23,73 @@ export type DeployContext = { client: DeployClient; label: string };
 // arrive within a few blocks. Without a timeout a dropped transaction hangs the deploy forever.
 const waveReceiptTimeoutMs = 300_000;
 
+// Share the queue across wallet clients for the same chain and account in this process.
+const accountSends = new Map<string, Promise<unknown>>();
+
+async function withAccountSend<TResult>(
+  client: DeployClient,
+  send: () => Promise<TResult>,
+): Promise<TResult> {
+  const chainId = client.chain?.id ?? (await client.getChainId());
+  const key = `${chainId}:${client.account!.address.toLowerCase()}`;
+  const queued = Promise.resolve(accountSends.get(key))
+    .catch(() => undefined)
+    .then(send);
+  accountSends.set(key, queued);
+  try {
+    return await queued;
+  } finally {
+    if (accountSends.get(key) === queued) accountSends.delete(key);
+  }
+}
+
+// viem 1.20 leaves its deadline timer and block watcher running on some exit paths.
+async function waitForWaveReceipt(client: DeployClient, hash: Hex): Promise<TransactionReceipt> {
+  let deadline: ReturnType<typeof setTimeout> | undefined;
+  let nextPoll: ReturnType<typeof setTimeout> | undefined;
+  let finished = false;
+  try {
+    return await new Promise<TransactionReceipt>((resolve, reject) => {
+      const poll = async () => {
+        try {
+          resolve(await client.getTransactionReceipt({ hash }));
+        } catch (error) {
+          if (finished) return; // An in-flight RPC may finish after the deadline.
+          if (error instanceof TransactionReceiptNotFoundError) {
+            nextPoll = setTimeout(poll, client.pollingInterval);
+          } else {
+            reject(error);
+          }
+        }
+      };
+      deadline = setTimeout(
+        () => reject(new WaitForTransactionReceiptTimeoutError({ hash })),
+        waveReceiptTimeoutMs,
+      );
+      void poll();
+    });
+  } finally {
+    finished = true;
+    clearTimeout(deadline);
+    clearTimeout(nextPoll);
+  }
+}
+
 export async function deployContractChecked(
   ctx: DeployContext,
   name: string,
   artifact: DeployArtifact,
   args?: readonly unknown[],
 ): Promise<{ address: Address; transactionHash: Hex }> {
-  const transactionHash = await ctx.client.deployContract({
-    abi: artifact.abi as Abi,
-    account: ctx.client.account!,
-    chain: ctx.client.chain,
-    bytecode: artifact.bytecode as Hex,
-    ...(args ? { args } : {}),
-  });
+  const transactionHash = await withAccountSend(ctx.client, () =>
+    ctx.client.deployContract({
+      abi: artifact.abi as Abi,
+      account: ctx.client.account!,
+      chain: ctx.client.chain,
+      bytecode: artifact.bytecode as Hex,
+      ...(args ? { args } : {}),
+    }),
+  );
   const receipt = await ctx.client.waitForTransactionReceipt({ hash: transactionHash });
   if (receipt.status === 'reverted' || !receipt.contractAddress) {
     throw new Error(
@@ -82,6 +138,7 @@ export function callTransaction(
  * is also unreliable: anvil fails such estimates with "nonce too high".) Sends are sequential with
  * explicit nonces, so a failed send leaves no nonce gap. A wave is sent in chunks of at most half a
  * block's gas, each mined before the next is sent (see `chunkByGas`).
+ * Each chunk refreshes the pending nonce and holds the account queue until its receipts settle.
  *
  * Throws, naming each transaction, if any reverted or a deployment landed somewhere other than the
  * address predicted from its nonce.
@@ -102,52 +159,49 @@ export async function sendWave<TKey extends string>(
   const { gasLimit: blockGasLimit } = await ctx.client.getBlock();
   const chunks = chunkByGas(keys, gasLimits, blockGasLimit / 2n);
 
-  let nonce = await ctx.client.getTransactionCount({
-    address: account.address,
-    blockTag: 'pending',
-  });
   const sent: (WaveResult & { name: string; isDeployment: boolean })[] = [];
   const receipts: TransactionReceipt[] = [];
   for (const chunk of chunks) {
-    const chunkSent: typeof sent = [];
-    for (const i of chunk) {
-      const { name, to, data } = transactions[keys[i]];
-      const transactionHash = await ctx.client.sendTransaction({
-        account,
-        chain: ctx.client.chain,
-        to,
-        data,
-        gas: gasLimits[i],
-        nonce,
+    await withAccountSend(ctx.client, async () => {
+      let nonce = await ctx.client.getTransactionCount({
+        address: account.address,
+        blockTag: 'pending',
       });
-      const address = to ?? getContractAddress({ from: account.address, nonce: BigInt(nonce) });
-      chunkSent.push({ name, transactionHash, address, isDeployment: !to });
-      nonce += 1;
-    }
+      const chunkSent: typeof sent = [];
+      for (const i of chunk) {
+        const { name, to, data } = transactions[keys[i]];
+        const transactionHash = await ctx.client.sendTransaction({
+          account,
+          chain: ctx.client.chain,
+          to,
+          data,
+          gas: gasLimits[i],
+          nonce,
+        });
+        const address = to ?? getContractAddress({ from: account.address, nonce: BigInt(nonce) });
+        chunkSent.push({ name, transactionHash, address, isDeployment: !to });
+        nonce += 1;
+      }
 
-    const settled = await Promise.allSettled(
-      chunkSent.map((tx) =>
-        ctx.client.waitForTransactionReceipt({
-          hash: tx.transactionHash,
-          timeout: waveReceiptTimeoutMs,
-        }),
-      ),
-    );
-    const missing = chunkSent.filter((_, i) => settled[i].status === 'rejected');
-    if (missing.length > 0) {
-      const minedNonce = await ctx.client.getTransactionCount({ address: account.address });
-      throw new Error(
-        `${ctx.label}: no receipt after ${waveReceiptTimeoutMs}ms for ${missing
-          .map((tx) => `${tx.name} (${tx.transactionHash})`)
-          .join(', ')}; ${account.address} mined nonce ${minedNonce}, sent nonces ${
-          nonce - chunkSent.length
-        }-${nonce - 1}`,
+      const settled = await Promise.allSettled(
+        chunkSent.map((tx) => waitForWaveReceipt(ctx.client, tx.transactionHash)),
       );
-    }
-    sent.push(...chunkSent);
-    receipts.push(
-      ...settled.map((result) => (result as PromiseFulfilledResult<TransactionReceipt>).value),
-    );
+      const missing = chunkSent.filter((_, i) => settled[i].status === 'rejected');
+      if (missing.length > 0) {
+        const minedNonce = await ctx.client.getTransactionCount({ address: account.address });
+        throw new Error(
+          `${ctx.label}: no receipt after ${waveReceiptTimeoutMs}ms for ${missing
+            .map((tx) => `${tx.name} (${tx.transactionHash})`)
+            .join(', ')}; ${account.address} mined nonce ${minedNonce}, sent nonces ${
+            nonce - chunkSent.length
+          }-${nonce - 1}`,
+        );
+      }
+      sent.push(...chunkSent);
+      receipts.push(
+        ...settled.map((result) => (result as PromiseFulfilledResult<TransactionReceipt>).value),
+      );
+    });
   }
 
   const failures = sent.flatMap((tx, i) => {
@@ -220,12 +274,14 @@ export async function sendAndWait(
     functionName: call.functionName,
     args: call.args,
   });
-  const transactionHash = await ctx.client.sendTransaction({
-    account: ctx.client.account!,
-    chain: ctx.client.chain,
-    to: call.address,
-    data,
-  });
+  const transactionHash = await withAccountSend(ctx.client, () =>
+    ctx.client.sendTransaction({
+      account: ctx.client.account!,
+      chain: ctx.client.chain,
+      to: call.address,
+      data,
+    }),
+  );
   const receipt = await ctx.client.waitForTransactionReceipt({ hash: transactionHash });
   if (receipt.status === 'reverted') {
     throw new Error(`${ctx.label}: ${name} transaction ${transactionHash} reverted`);
