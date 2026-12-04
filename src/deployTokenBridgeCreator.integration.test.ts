@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { Address, createPublicClient, createWalletClient, http, parseAbi } from 'viem';
 
 import { nitroTestnodeL2 } from './chains';
-import { getNitroTestnodePrivateKeyAccounts } from './testHelpers';
+import { getNitroTestnodePrivateKeyAccounts, testnodePollingInterval } from './testHelpers';
 import { deployWeth } from './deployWeth';
 import { deployTokenBridgeCreator } from './deployTokenBridgeCreator';
 
@@ -16,6 +16,7 @@ const nitroTestnodeL2WalletClient = createWalletClient({
   chain: nitroTestnodeL2,
   transport: http(nitroTestnodeL2.rpcUrls.default.http[0]),
   account: deployer,
+  pollingInterval: testnodePollingInterval,
 });
 
 const creatorAbi = parseAbi([

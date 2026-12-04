@@ -21,11 +21,16 @@ function findOutputPath(args: string[]): string | undefined {
   return value;
 }
 
-function writeOutput(content: string, outputPath: string | undefined): void {
+function writeOutput(
+  content: string,
+  outputPath: string | undefined,
+  onWritten?: (error?: Error | null) => void,
+): void {
   if (outputPath !== undefined) {
     writeFileSync(outputPath, content);
+    onWritten?.();
   } else {
-    process.stdout.write(content);
+    process.stdout.write(content, 'utf8', onWritten);
   }
 }
 
@@ -60,6 +65,11 @@ const replacer = (_k: string, v: unknown) => (typeof v === 'bigint' ? v.toString
 function handleError(error: unknown): never {
   process.stderr.write(formatError(error) + '\n');
   process.exit(1);
+}
+
+function exitAfterOutput(error?: Error | null): void {
+  if (error) handleError(error);
+  process.stderr.write('', 'utf8', (error) => process.exit(error ? 1 : 0));
 }
 
 export function runScript<TSchema extends ZodType>(
@@ -122,8 +132,7 @@ export function runCli(cliName: string, commands: readonly CliCommand[]): void {
 
   if (process.argv[3] === '--schema') {
     const jsonSchema = z.toJSONSchema(command.schema, { io: 'input', unrepresentable: 'any' });
-    writeOutput(JSON.stringify(jsonSchema, null, 2) + '\n', outputPath);
-    process.exit(0);
+    return writeOutput(JSON.stringify(jsonSchema, null, 2) + '\n', outputPath, exitAfterOutput);
   }
 
   const jsonString = process.argv[3];
@@ -145,6 +154,6 @@ export function runCli(cliName: string, commands: readonly CliCommand[]): void {
     const args = Array.isArray(parsed) ? parsed : [parsed];
     const result = await command.func(...args);
     const output = typeof result === 'string' ? result : JSON.stringify(result, replacer, 2);
-    writeOutput(output + '\n', outputPath);
+    writeOutput(output + '\n', outputPath, exitAfterOutput);
   })().catch(handleError);
 }
