@@ -32,13 +32,15 @@ beforeEach(() => {
   // Clear any argv tail set by a previous test so -o from one test doesn't bleed into another.
   process.argv.length = 2;
 
-  vi.spyOn(process.stdout, 'write').mockImplementation((data: string | Uint8Array) => {
+  vi.spyOn(process.stdout, 'write').mockImplementation((data, _encoding, callback) => {
     stdoutData += data.toString();
+    callback?.();
     return true;
   });
 
-  vi.spyOn(process.stderr, 'write').mockImplementation((data: string | Uint8Array) => {
+  vi.spyOn(process.stderr, 'write').mockImplementation((data, _encoding, callback) => {
     stderrData += data.toString();
+    callback?.();
     return true;
   });
 
@@ -254,7 +256,13 @@ describe('runCli', () => {
     expect(stderrData).toContain('validation failed');
   });
 
-  it('calls the command and writes result to stdout', async () => {
+  it('exits after the command result is written to stdout', async () => {
+    let onWritten: (() => void) | undefined;
+    vi.mocked(process.stdout.write).mockImplementationOnce((data, _encoding, callback) => {
+      stdoutData += data.toString();
+      onWritten = callback;
+      return true;
+    });
     process.argv[2] = 'echo';
     process.argv[3] = '{"value": "hi"}';
     runCli('test-cli', testCommands);
@@ -263,6 +271,8 @@ describe('runCli', () => {
 
     expect(JSON.parse(stdoutData)).toEqual({ value: 'hi' });
     expect(getExitCode()).toBeUndefined();
+    onWritten?.();
+    expect(getExitCode()).toBe(0);
   });
 
   it('writes the command result to a file when -o is provided', async () => {
@@ -276,7 +286,7 @@ describe('runCli', () => {
 
     expect(stdoutData).toBe('');
     expect(JSON.parse(filesWritten['/out/result.json'])).toEqual({ value: 'hi' });
-    expect(getExitCode()).toBeUndefined();
+    expect(getExitCode()).toBe(0);
   });
 
   it('writes the schema to a file when --schema is combined with -o', () => {
@@ -288,6 +298,7 @@ describe('runCli', () => {
 
     expect(stdoutData).toBe('');
     expect(filesWritten['/out/schema.json']).toContain('"type"');
+    expect(getExitCode()).toBe(0);
   });
 
   it('outputs raw string without JSON quotes', async () => {
@@ -299,6 +310,6 @@ describe('runCli', () => {
     await new Promise((resolve) => setTimeout(resolve, 10));
 
     expect(stdoutData).toBe('hello world\n');
-    expect(getExitCode()).toBeUndefined();
+    expect(getExitCode()).toBe(0);
   });
 });
