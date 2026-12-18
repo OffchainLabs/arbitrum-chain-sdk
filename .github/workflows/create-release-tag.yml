@@ -1,0 +1,41 @@
+name: Create Release Tag
+
+on:
+  workflow_dispatch:
+
+jobs:
+  create-tag:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Create tag from the SDK version
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(jq -er '.version | strings' src/package.json)
+          number='(0|[1-9][0-9]*)'
+          if [[ ! "$version" =~ ^$number\.$number\.$number(-(alpha|beta|rc)\.$number)?$ ]]; then
+            echo "Invalid release version in src/package.json. Expected X.Y.Z or X.Y.Z-{alpha,beta,rc}.N." >&2
+            exit 1
+          fi
+
+          tag="v$version"
+          gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+            -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      # Tags created with GITHUB_TOKEN do not trigger push workflows.
+      - name: Start release checks on the new tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+        run: gh workflow run build-test.yml --ref "$RELEASE_TAG"
