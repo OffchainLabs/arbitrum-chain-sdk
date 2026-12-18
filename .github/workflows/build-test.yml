@@ -292,7 +292,7 @@ jobs:
           CI=true \
           pnpm test:integration
 
-  // Publish to Docker always builds the image, but only publishes it for release tags on the main branch
+  # Publish to Docker always builds the image, but only publishes it for release tags on the main branch
   publish-docker:
     name: Docker image
     needs:
@@ -311,7 +311,7 @@ jobs:
       contents: read
       packages: write
 
-  // Publish to npm is only done for release tags on the main branch
+  # Publish to npm is only done for release tags on the main branch
   publish-npm:
     name: Publish to npm
     needs:
