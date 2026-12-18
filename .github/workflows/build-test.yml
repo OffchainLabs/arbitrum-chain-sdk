@@ -2,6 +2,7 @@ name: Build, Test
 
 on:
   pull_request:
+  workflow_dispatch:
   push:
     tags:
       - 'v*'
@@ -21,7 +22,7 @@ jobs:
       on_main: ${{ steps.release-tag.outputs.on_main || 'false' }}
     steps:
       - name: Checkout
-        if: github.event_name == 'push' && github.ref_type == 'tag'
+        if: github.ref_type == 'tag'
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -29,7 +30,7 @@ jobs:
 
       - name: Check whether release tag commit is on main
         id: release-tag
-        if: github.event_name == 'push' && github.ref_type == 'tag'
+        if: github.ref_type == 'tag'
         run: |
           if git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main; then
             echo "on_main=true" >> "$GITHUB_OUTPUT"

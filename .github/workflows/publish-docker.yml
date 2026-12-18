@@ -42,6 +42,6 @@ jobs:
           tags: |
             ghcr.io/offchainlabs/arbitrum-chain-sdk:latest
             ghcr.io/offchainlabs/arbitrum-chain-sdk:${{ github.sha }}
-            ${{ github.event_name == 'push' && format('ghcr.io/offchainlabs/arbitrum-chain-sdk:{0}', github.ref_name) || '' }}
+            ${{ inputs.publish && format('ghcr.io/offchainlabs/arbitrum-chain-sdk:{0}', github.ref_name) || '' }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
