@@ -19,6 +19,8 @@ import {
 } from '../../upgradeExecutorEncodeFunctionData';
 import { upgradeExecutorABI } from '../../contracts/UpgradeExecutor';
 import { arbOwnerABI, arbOwnerAddress } from '../../contracts/ArbOwner';
+import { fetchDecimals } from '../../utils/erc20';
+import { scaleFrom18DecimalsToNativeTokenDecimals } from '../../utils/decimals';
 
 const createRetryableTicketEthABI = parseAbi([
   'function createRetryableTicket(address to, uint256 l2CallValue, uint256 maxSubmissionCost, address excessFeeRefundAddress, address callValueRefundAddress, uint256 gasLimit, uint256 maxFeePerGas, bytes data) payable returns (uint256)',
@@ -85,7 +87,10 @@ async function sendRetryableViaUpgradeExecutor(
     gasLimit,
     maxGasPrice,
   ];
-  if (isErc20) retryableArgs.push(deposit);
+  if (isErc20) {
+    const decimals = await fetchDecimals({ address: nativeToken, publicClient });
+    retryableArgs.push(scaleFrom18DecimalsToNativeTokenDecimals({ amount: deposit, decimals }));
+  }
   retryableArgs.push(data);
 
   const createRetryableTicketData = encodeFunctionData({
