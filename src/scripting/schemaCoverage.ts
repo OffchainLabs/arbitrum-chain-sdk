@@ -332,7 +332,7 @@ vi.mock('../createRollupFetchTransactionHash', () => ({
 }));
 vi.mock('../utils/erc20', () => ({
   fetchAllowance: _mocks.fn('fetchAllowance'),
-  fetchDecimals: _mocks.fn('fetchDecimals'),
+  fetchDecimals: _mocks.fn('fetchDecimals', 18),
 }));
 vi.mock('../upgradeExecutorFetchPrivilegedAccounts', () => ({
   upgradeExecutorFetchPrivilegedAccounts: _mocks.fn('upgradeExecutorFetchPrivilegedAccounts'),
